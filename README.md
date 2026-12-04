@@ -1,74 +1,42 @@
-# Broken Nest: Incomplete Prototype Pollution Fix in `nested-property` v4.0.0
+# broken-nest
 
-Package: [`nested-property`](https://www.npmjs.com/package/nested-property) v4.0.0
-License: MIT
+Prototype pollution bypass in [`nested-property`](https://www.npmjs.com/package/nested-property) v4.0.0 (MIT).
 
-This repository reproduces a bypass of the prototype pollution guard in `nested-property` v4.0.0. The v4.0.0 check blocks writes to `Object.prototype`, leaving `Array.prototype`, `Function.prototype`, and other built-in prototypes writable through untrusted paths.
+`nested-property` v4.0.0 blocks writes to `Object.prototype` by throwing `ObjectPrototypeMutationError`. Because the check compares `currentObject` straight against `Reflect.getPrototypeOf({})`, traversal onto `Array.prototype`, `Function.prototype`, or any other built-in prototype slips past without throwing.
 
-## Technical summary
+Passing an array or function root (or walking through a nested array or function) with `__proto__`, `constructor.__proto__`, or `constructor.prototype` lets callers mutate `Array.prototype` and `Function.prototype` or overwrite built-in methods like `Array.prototype.toString`.
 
-`nested-property` v4.0.0 throws `ObjectPrototypeMutationError` when traversal hits `Object.prototype`. Because the guard compares `currentObject` against `Reflect.getPrototypeOf({})` with strict equality, other built-in prototypes pass through without raising an error.
+## Run it
 
-When `nested-property.set()` runs on a non-plain root (or traverses through a nested array or function) with paths containing `__proto__` or `constructor.__proto__`, untrusted input can attach properties to `Array.prototype` and `Function.prototype` or overwrite built-in methods like `Array.prototype.toString`. All four vectors in `pocs/prototype-pollution-poc.js` reproduce against `nested-property@4.0.0`.
-
-## Reproducing the PoC
-
-Requirements: Node.js v16+ and npm.
+Needs Node.js 16+ and npm. `package.json` pins `nested-property@4.0.0`.
 
 ```bash
 git clone https://github.com/blah-blah-cell/broken-nest.git
 cd broken-nest
 npm install
-```
-
-`package.json` pins `nested-property@4.0.0`. Verify the installed version:
-
-```bash
-npm list nested-property
-# nested-property@4.0.0
-```
-
-Run the prototype pollution PoC:
-
-```bash
 npm run poc
-# or
-node pocs/prototype-pollution-poc.js
 ```
 
-Output:
+Output from `node pocs/prototype-pollution-poc.js`:
 
 ```text
-=== nested-property v4.0.0: Prototype Pollution Bypass PoC ===
-
---- Baseline: Object.prototype via __proto__ ---
-[baseline] Blocked with ObjectPrototypeMutationError: Attempting to mutate Object.prototype
-
---- Vector 1: Array.prototype via __proto__ ---
-[1] Array.prototype.polluted: true
-[1] Object.prototype.polluted: undefined
-[1] [].polluted: true
-
---- Vector 2: Function.prototype via constructor.__proto__ ---
-[2] Function.prototype.polluted: true
-[2] (function(){}).polluted: true
-
---- Vector 3: Array.prototype method hijacking ---
-[3] [1,2,3].toString(): HIJACKED
-[3] ({}).toString(): [object Object]
-
---- Vector 4: Array root + constructor.prototype ---
-[4] [].injected: owned
-[4] ({}).injected: undefined
-
-All 4 bypass vectors succeeded without throwing ObjectPrototypeMutationError.
+[baseline] blocked (ObjectPrototypeMutationError): Attempting to mutate Object.prototype
+[array __proto__] Array.prototype.polluted = true
+[array __proto__] Object.prototype.polluted = undefined
+[array __proto__] [].polluted = true
+[fn constructor.__proto__] Function.prototype.polluted = true
+[fn constructor.__proto__] (() => {}).polluted = true
+[array toString] [1,2,3].toString() = HIJACKED
+[array toString] ({}).toString() = [object Object]
+[array constructor.prototype] [].injected = owned
+[array constructor.prototype] ({}).injected = undefined
 ```
 
-The baseline write to `Object.prototype` triggers `ObjectPrototypeMutationError`, while writes to `Array.prototype` and `Function.prototype` succeed.
+The baseline `{}` -> `__proto__` write throws `ObjectPrototypeMutationError`, while the four `Array.prototype` and `Function.prototype` writes go through.
 
-## Root cause
+## Why it happens
 
-In `nested-property/dist/nested-property.js` (line 166), the guard inside `setNestedProperty` checks:
+Inside `setNestedProperty` (`node_modules/nested-property/dist/nested-property.js:166`):
 
 ```js
 if (currentObject === Reflect.getPrototypeOf({})) {
@@ -76,40 +44,29 @@ if (currentObject === Reflect.getPrototypeOf({})) {
 }
 ```
 
-`Reflect.getPrototypeOf({})` evaluates to `Object.prototype`. When traversal resolves `currentObject` to `Array.prototype` or `Function.prototype`, the identity check evaluates to `false` and the assignment runs.
+`Reflect.getPrototypeOf({})` is `Object.prototype`. Once traversal steps onto `Array.prototype` or `Function.prototype` via `[]`, `{ data: [] }`, or `constructor.__proto__`, `===` returns `false` and the assignment runs.
 
-`pocs/prototype-pollution-poc.js` reaches those prototypes by starting from `[]`, `{ data: [] }`, or `{}` and walking through `__proto__`, `constructor.__proto__`, or `constructor.prototype`.
+Because v4.0.0 ships `ObjectPrototypeMutationError`, callers assume `np.set()` blocks prototype pollution even when paths hit non-plain objects. Changes to `Array.prototype` or `Function.prototype` stay live across the Node process until restart.
 
-## Impact
+## Other bugs in `pocs/`
 
-Prototype mutations stay active across the Node.js process until restart. Overriding `Array.prototype` methods such as `toString`, `join`, `map`, or `includes` changes the behavior of every array in the process, and properties added to `Function.prototype` appear on every function value, including framework handlers and callbacks.
+- [`pocs/mass-assignment-poc.js`](./pocs/mass-assignment-poc.js) (`npm run poc:mass-assignment`): unfiltered path lets a request overwrite sibling keys like `role`.
+- [`pocs/type-confusion-poc.js`](./pocs/type-confusion-poc.js) (`npm run poc:type-confusion`): numeric path segments like `settings.0.theme` create arrays instead of plain objects.
+- [`pocs/fail-open-poc.js`](./pocs/fail-open-poc.js) (`npm run poc:fail-open`): `hasNestedProperty()` (`dist/nested-property.js:122-138`) runs `currentObject.hasOwnProperty(currentProperty)` inside a `try/catch` that returns `false` on any error. Sending `{ hasOwnProperty: 1, role: "admin" }` throws a `TypeError`, so `np.hasOwn(req.body, "role")` returns `false` even though `role` is set.
 
-In practice, this leads to denial of service (for example, overwriting `Array.prototype.map` with a non-function), authorization logic errors (such as altering `Array.prototype.includes` in role checks), or gadget chains in template engines and helpers that read inherited properties on arrays or functions.
+## Patch sketch
 
-Because v4.0.0 ships an explicit `Object.prototype` guard, callers may treat prototype pollution as fixed while non-plain roots remain exposed.
+[`fix-recommendation.js`](./fix-recommendation.js) has a small workaround:
 
-## Other traversal issues in `nested-property`
+- `guardedTraversalCheck()` checks `currentObject` against a `Set` of built-in prototypes instead of only `Object.prototype`.
+- `isSafePath()` and `safeSet()` reject `__proto__`, `constructor`, and `prototype` segments before calling `np.set()`.
+- `safeHasOwn()` uses `Object.prototype.hasOwnProperty.call()` so shadowed `hasOwnProperty` keys and `Object.create(null)` objects do not fail open.
 
-Three additional scripts in `pocs/` demonstrate related hazards when calling `nested-property` on untrusted input:
+Run `npm test` to check all three.
 
-- Mass assignment ([`pocs/mass-assignment-poc.js`](./pocs/mass-assignment-poc.js), `npm run poc:mass-assignment`): passing unfiltered paths into `np.set()` overwrites sibling fields like `role`.
-- Type confusion ([`pocs/type-confusion-poc.js`](./pocs/type-confusion-poc.js), `npm run poc:type-confusion`): numeric path segments such as `settings.0.theme` instantiate missing intermediate properties as arrays instead of plain objects.
-- Fail-open `hasOwn` ([`pocs/fail-open-poc.js`](./pocs/fail-open-poc.js), `npm run poc:fail-open`): `hasNestedProperty()` (lines 122-138 of `dist/nested-property.js`) calls `currentObject.hasOwnProperty(currentProperty)` inside a `try/catch` that returns `false` on any error. A payload with a non-function `hasOwnProperty` field throws a `TypeError`, making `np.hasOwn(req.body, "role")` return `false` even when `role` is present.
+## Status
 
-## Defensive patch sketch
+- Verified on Node.js v22.22.2 and v24.16.0 with `nested-property@4.0.0`.
+- Reported to the `nested-property` maintainer, Snyk, MITRE CVE Program, and the `webdav` maintainer. No upstream fix had shipped as of June 4, 2026.
 
-[`fix-recommendation.js`](./fix-recommendation.js) contains a reference fix covering three checks:
-
-1. `guardedTraversalCheck()` checks `currentObject` against a `PROTECTED_PROTOS` set covering built-in prototypes (`Object.prototype`, `Array.prototype`, `Function.prototype`, `Map.prototype`, `Set.prototype`, `Promise.prototype`, and others).
-2. `isSafePath()` and `safeSet()` reject paths containing `__proto__`, `constructor`, or `prototype` before calling `np.set()`.
-3. `safeHasOwn()` resolves dot-delimited own properties with `Object.prototype.hasOwnProperty.call()` so shadowed `hasOwnProperty` keys and `Object.create(null)` objects do not fail open.
-
-Run the validation checks with `npm test` (or `npm run fix`).
-
-## Disclosure status
-
-- Confirmed on Node.js v22.22.2 and v24.16.0 with `nested-property@4.0.0`.
-- Reported to the `nested-property` maintainer, Snyk, MITRE CVE Program, and the `webdav` maintainer.
-- No upstream patch had shipped as of June 4, 2026.
-
-If your application passes user-controlled paths into `nested-property`, validate and allowlist path segments before calling `set()` or move to a maintained alternative. Open an issue on this repository for follow-up or patch coordination.
+If your app passes untrusted path strings into `nested-property`, allowlist path segments before calling `set()`.

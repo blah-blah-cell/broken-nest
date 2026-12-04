@@ -1,7 +1,7 @@
 {
   "name": "nested-property-prototype-pollution-research",
   "version": "1.0.0",
-  "description": "PoC and remediation research for prototype pollution bypass in nested-property v4.0.0",
+  "description": "Prototype pollution bypass PoC and patch notes for nested-property v4.0.0",
   "private": true,
   "scripts": {
     "poc": "node pocs/prototype-pollution-poc.js",
